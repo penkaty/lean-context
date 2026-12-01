@@ -1,62 +1,55 @@
 ---
 name: lean-context
-description: Keep coding-agent sessions cheap on large, multi-repo projects. Use when setting up or auditing a project for Claude Code (CLAUDE.md, project map, settings, tools), when sessions start with a large context, or before long multi-day tasks.
+description: Keep Antigravity coding sessions cheap, fast, and KV-cache-friendly on large or multi-repo projects. Use when auditing a project's AGENTS.md, CodeGraph setup, MCP scope, or PROJECT_MAP.md, or before long multi-day tasks.
 ---
 
-# Lean context
+# Lean Context (Antigravity)
 
-Goal: the agent should start small, find any file in one or two steps, and never read or load what the task does
-not need. Every token the agent spends finding things is a token not spent on the work.
+Goal: start small, jump straight to symbols or files in one step, protect the KV cache, and never load what the task does not need.
 
-## 1. Index the library: one project map
-Create `PROJECT_MAP.md` at the project root (template in `templates/`). One row per doc, config, source folder and
-tool: the path in backticks, one line on what it is, and **when to open it**.
-- Pointers only, never facts (values, states, rules). Facts live in the files the map points to, so the map cannot
-  go stale against them.
-- Put a short "how to read cheaply" block at the top (see the template) and a never-open list for bulky folders.
-- Keep it complete automatically: `python scripts/mapcheck.py --install-hook` warns on every commit when a file is
-  missing from the map or a row points to nothing.
-- When the agent adds, moves or removes a file, it fixes the map row in the same turn.
+## 1. Symbol graph first (CodeGraph)
+- Use `colbymchenry/codegraph` (`codegraph_explore` / `codegraph_node` via MCP, or `codegraph explore|node|callers|impact` via CLI) before slicing files with `read_file`.
+- Gitignore `.codegraph/` and run `codegraph sync` after major refactors or branch switches.
+- Start source files with a short header comment so a single grep + line-range read gives full context.
 
-## 2. Keep the always-loaded context tiny
-- `CLAUDE.md`: rules only (safety, git, where things are). Aim for a few KB. Point to the map; do not copy it.
-- `STATUS.md` (template): current state in at most 40 lines, rewritten at the end of each session, read at the
-  start only when the task is not self-contained.
-- Decision log and change log are newest-first: read the top (about 60 lines) or grep. Never whole.
+## 2. Index non-code & multi-repo layout (`PROJECT_MAP.md`)
+For large, multi-repo, or doc-heavy workspaces, add `PROJECT_MAP.md` at the root (`templates/PROJECT_MAP.md`). Skip it on small single-purpose repos.
+- One row per doc, config, source folder, or tool: `` `path` ``, what it is, and **when to open it**.
+- Pointers only, never facts (values, states, rules) so the map cannot go stale.
+- Keep it honest with `python scripts/mapcheck.py --install-hook` (warns on missing or stale rows; ignores `.codegraph/`, `.cache/`, and `.mapignore` globs).
+- When adding, moving, or removing a file, update its map row in the same turn.
 
-## 3. Find before you read
-- Start every source file, config and script with a header comment saying what it is and when to use it. The agent
-  reads the header, greps, then reads a line range.
-- Prefer a code-graph or symbol-search tool for "where is this used" over opening files.
-- Never list whole trees. Provide a tree command that skips bulk folders.
+## 3. Tiny always-loaded context
+- `AGENTS.md`: rules and pointers only—aim for a few KB. Drop in `templates/AGENTS_HYGIENE.md` as a baseline.
+- `STATUS.md` (`templates/STATUS.md`): at most 40 lines, rewritten at session end or before `/compact`, read at session start only when resuming non-self-contained work.
+- Decision and change logs are newest-first: read the top ~60 lines or grep. Never read whole.
 
-## 4. Tool diet
-Every tool and MCP server definition costs context in every session, used or not.
-- Deny tools the project never uses in `.claude/settings.local.json` (example in `templates/`).
-- Enable only the MCP servers this project needs; prefer per-project `.mcp.json` over global ones.
-- Hard-deny reads of bulky generated folders (decompiler projects, caches, build output, backups).
-- Desktop-app integrations add their own tools: for long technical work a terminal or editor session
-  can start much smaller.
+## 4. KV-cache & turn hygiene
+Every unnecessary wakeup, serial round-trip, or mode bounce multiplies input token cost.
+- **Sync fast commands:** Pass `WaitMsBeforeAsync: 10000` for fast tests, git, and lint commands so they finish synchronously without triggering a background wakeup.
+- **Zero polling:** Never poll `manage_task` in a loop—wait reactively for completion notifications.
+- **Batch independent tools:** Issue independent reads, searches, and edits in parallel tool calls per turn rather than serial single-tool turns.
+- **Compaction & handoff discipline:** Suggest `/compact` (or start a fresh chat) at feature boundaries or ~120k–150k context, especially before commit/push wrap-ups. In Orchestrator sessions, avoid bouncing between Planner and Execution on tiny follow-ups (each handoff busts the KV cache).
 
-## 5. Expensive output goes to disk
-Wrap heavy commands (decompilers, whole-tree linters, big logs, API dumps) with `scripts/cached.py`: the full output
-is written once to `.cache/cmd/`, the agent sees the path and the first lines, then greps the file. Re-runs are free.
+## 5. MCP & plugin diet
+Antigravity lazy-loads MCP tool schemas, so focus on keeping global `mcp_config.json` minimal:
+- Keep only universal CWD-aware servers globally (e.g., `codegraph serve --mcp`).
+- Pin workspace-specific MCP servers (multi-repo CodeGraph targets, debuggers, project APIs) inside per-project plugin `mcp_config.json` files so unrelated chats stay clean.
 
 ## 6. Never learn the same thing twice
-Keep findings in a small knowledge base with a find step (even a TSV plus grep). Rule for the agent: look it up
-before researching, record what it learned in the same turn.
+Keep findings in a small searchable KB or `docs/DECISIONS.md` (newest-first). Check it before re-investigating; record what you learned in the same turn.
 
-## 7. Session habits
-- One task per session; clear between unrelated tasks; end each session by rewriting STATUS.md.
-- No sub-agents or side sessions unless the user asks. When parallel work is worth it: one coordinator, at most
-  two workers, each with a written brief naming the only files it may write. Cheaper models for mechanical work.
-- Measure: note the context size at session start before and after each change, and keep what pays.
+## 7. Audit checklist (existing project)
+1. Check `AGENTS.md` size and contents: move facts out, keep rules/pointers only, and include `templates/AGENTS_HYGIENE.md`.
+2. Bootstrap or verify CodeGraph (`codegraph init`, `.codegraph/` in `.gitignore`, `codegraph status`).
+3. Audit global `mcp_config.json` vs project plugin `mcp_config.json`: move project-only servers out of global config.
+4. For multi-repo or doc-heavy workspaces, create `PROJECT_MAP.md`, run `python scripts/mapcheck.py` until clean, and run `--install-hook`.
+5. For multi-day tasks, add `STATUS.md` (<=40 lines) and a newest-first `docs/DECISIONS.md`.
+6. Verify `.gitignore` excludes `.codegraph/`, `.cache/`, and build/generated outputs.
+7. Run a fresh session on a real task and verify symbols are resolved via CodeGraph without repeated `read_file` slices.
 
-## Audit checklist (run on an existing project)
-1. Start a fresh session and note the context size before any prompt.
-2. List loaded tools and MCP servers; deny what the project does not use.
-3. Check CLAUDE.md size and contents; move facts out, keep rules and pointers.
-4. Create or update PROJECT_MAP.md; run mapcheck until it is clean; install the hook.
-5. Add header comments to the most-opened files; add a never-open list.
-6. Wrap the heaviest commands with cached.py.
-7. Start a fresh session again and compare the context size.
+## Companion tools
+- **[colbymchenry/codegraph](https://github.com/colbymchenry/codegraph)** — Local Tree-sitter symbol/call-graph index (core to this workflow).
+- **[rtk-ai/rtk](https://github.com/rtk-ai/rtk)** — Rust CLI proxy that strips noise from verbose test/git/build output before it hits context.
+- **[oraios/serena](https://github.com/oraios/serena)** — LSP-backed symbol navigation & editing MCP for heavy polyglot refactors.
+- **[mksglu/context-mode](https://github.com/mksglu/context-mode)** — SQLite FTS5 tool-output sandbox if your workflow queries huge logs or API dumps repeatedly.

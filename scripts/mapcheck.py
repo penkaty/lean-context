@@ -47,21 +47,46 @@ def main():
     a = ap.parse_args()
     root = os.path.abspath(a.root)
     if a.install_hook:
-        hook = os.path.join(root, ".git", "hooks", "pre-commit")
-        with open(hook, "a", encoding="utf8") as f:
-            f.write(f'\npython "{os.path.abspath(__file__)}" --map "{a.map}" --warn\n')
-        os.chmod(hook, 0o755)
-        print("pre-commit hook added:", hook); return 0
+        hooks_dir = os.path.join(root, ".git", "hooks")
+        if not os.path.isdir(hooks_dir):
+            print(f"mapcheck: .git/hooks not found in {root}", file=sys.stderr)
+            return 1
+        hook = os.path.join(hooks_dir, "pre-commit")
+        script_posix = os.path.abspath(__file__).replace("\\", "/")
+        hook_line = f'python "{script_posix}" --map "{a.map}" --warn'
+        existing = open(hook, encoding="utf8").read() if os.path.exists(hook) else ""
+        if hook_line in existing.splitlines():
+            print("pre-commit hook already installed:", hook)
+            return 0
+        with open(hook, "a", encoding="utf8", newline="\n") as f:
+            if not existing:
+                f.write("#!/bin/sh\n")
+            elif not existing.endswith("\n"):
+                f.write("\n")
+            f.write(hook_line + "\n")
+        try:
+            os.chmod(hook, 0o755)
+        except OSError:
+            pass
+        print("pre-commit hook added:", hook)
+        return 0
     map_file = os.path.join(root, a.map)
-    text = open(map_file, encoding="utf8").read()
+    if not os.path.isfile(map_file):
+        print(f"mapcheck: map not found: {map_file}", file=sys.stderr)
+        return 1
+    with open(map_file, encoding="utf8") as f:
+        text = f.read()
     entries = map_paths(text)
     ignore_file = os.path.join(os.path.dirname(map_file), ".mapignore")
-    ignores = [l.strip() for l in open(ignore_file, encoding="utf8")] if os.path.exists(ignore_file) else []
-    ignores = [g for g in ignores if g and not g.startswith("#")]
+    ignores = open(ignore_file, encoding="utf8").read().splitlines() if os.path.exists(ignore_file) else []
+    ignores = [g.strip() for g in ignores if g.strip() and not g.strip().startswith("#")]
     files = [f for f in project_files(root) if not any(fnmatch.fnmatch(f, g) for g in ignores)]
     map_rel = os.path.relpath(map_file, root).replace(os.sep, "/")
     own = {map_rel, os.path.relpath(ignore_file, root).replace(os.sep, "/")}
-    missing = [f for f in files if f not in own and not f.startswith(".cache/") and not covered(f, entries)]
+    missing = [
+        f for f in files
+        if f not in own and not f.startswith((".cache/", ".codegraph/")) and not covered(f, entries)
+    ]
     stale = sorted(p for p in entries if not os.path.exists(os.path.join(root, p)) and not any(c in p for c in "*?<"))
     for f in missing: print("missing from map:", f)
     for p in stale: print("map points to nothing:", p)
